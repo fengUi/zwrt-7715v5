@@ -7,6 +7,7 @@ on:
     paths:
       - '.github/workflows/build.yml'
       - 'configs/**'
+      - 'patches/**'
   workflow_dispatch:
     inputs:
       upstream_ref:
@@ -86,9 +87,10 @@ jobs:
       - name: Configure zte_g7715v5
         working-directory: ${{ env.WORKDIR }}
         run: |
+          python3 "${{ github.workspace }}/patches/apply_g7715v5_persist.py" "${{ env.WORKDIR }}"
           cp "${{ github.workspace }}/configs/g7715v5.config" .config
           make defconfig
-          grep -E "CONFIG_TARGET_zte|CONFIG_TARGET_ROOTFS_INITRAMFS" .config || true
+          grep -E "CONFIG_TARGET_zte|CONFIG_TARGET_ROOTFS_INITRAMFS|CONFIG_PACKAGE_uboot-envtools" .config || true
 
       - name: Download source packages
         working-directory: ${{ env.WORKDIR }}
