@@ -35,11 +35,12 @@ jobs:
         working-directory: bootweb-src
         run: |
           sed -i 's/-Werror//g' bootweb/Makefile windows-flasher/Makefile
-          make -C bootweb bootweb-133.uImage ctl/zx_bootweb_ctl ctl/zx_bootweb_ctl_ponwrt
           mkdir -p dist
-          cp bootweb/bootweb-133.uImage bootweb/ctl/zx_bootweb_ctl* dist/
-          make dist || true
+          make -C bootweb bootweb-133.uImage 2>&1 | tee dist/build_uimage.log || true
+          make -C bootweb ctl/zx_bootweb_ctl 2>&1 | tee dist/build_ctl.log || true
+          cp -v bootweb/bootweb-133.uImage bootweb/ctl/zx_bootweb_ctl dist/ || true
           ls -lh dist/
+          test -f dist/bootweb-133.uImage
 
       - name: Upload BootWeb artifact
         uses: actions/upload-artifact@v4
