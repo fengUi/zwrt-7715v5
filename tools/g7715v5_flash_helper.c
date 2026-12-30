@@ -79,14 +79,19 @@ static int cmd_write_mtd(const char *mtd_path, const char *file_path) {
         if (lseek(mfd, (off_t)off, SEEK_SET) < 0) { perror("lseek"); free(buf); close(mfd); return 1; }
         size_t done = 0;
         while (done < blk_take) {
-            ssize_t w = write(mfd, buf + written + done, blk_take - done);
+            size_t chunk = blk_take - done;
+            if (chunk > psz) chunk = psz;
+            ssize_t w = write(mfd, buf + written + done, chunk);
             if (w <= 0) { perror("write mtd"); free(buf); close(mfd); return 1; }
             done += (size_t)w;
         }
         written += blk_take;
     }
+    close(mfd);
 
-    /* Read back and verify CRC32 */
+    /* Reopen read-only and verify CRC32 */
+    mfd = open(mtd_path, O_RDONLY | O_SYNC);
+    if (mfd < 0) { perror("reopen mtd"); free(buf); return 1; }
     uint8_t *rbuf = malloc(padded);
     if (!rbuf) { free(buf); close(mfd); return 1; }
     size_t rd = 0;
@@ -94,16 +99,26 @@ static int cmd_write_mtd(const char *mtd_path, const char *file_path) {
         if (is_bad(mfd, off) != 0) continue;
         size_t blk_take = padded - rd;
         if (blk_take > esz) blk_take = esz;
-        lseek(mfd, (off_t)off, SEEK_SET);
+        if (lseek(mfd, (off_t)off, SEEK_SET) < 0) { perror("lseek rb"); free(rbuf); free(buf); close(mfd); return 1; }
         size_t done = 0;
         while (done < blk_take) {
-            ssize_t r = read(mfd, rbuf + rd + done, blk_take - done);
+            size_t chunk = blk_take - done;
+            if (chunk > psz) chunk = psz;
+            ssize_t r = read(mfd, rbuf + rd + done, chunk);
             if (r <= 0) { perror("readback"); free(rbuf); free(buf); close(mfd); return 1; }
             done += (size_t)r;
         }
         rd += blk_take;
     }
     uint32_t actual_crc = crc32_calc(rbuf, padded);
+    if (actual_crc != expected_crc) {
+        for (size_t i = 0; i < padded; i++) {
+            if (buf[i] != rbuf[i]) {
+                fprintf(stderr, "First mismatch at offset 0x%zx: expected %02x, got %02x\n", i, buf[i], rbuf[i]);
+                break;
+            }
+        }
+    }
     free(rbuf);
     free(buf);
     close(mfd);
