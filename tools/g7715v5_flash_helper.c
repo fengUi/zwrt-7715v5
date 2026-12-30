@@ -10,11 +10,19 @@
 #include <unistd.h>
 
 static uint32_t crc32_update(uint32_t crc, const uint8_t *buf, size_t len) {
-    for (size_t i = 0; i < len; i++) {
-        crc ^= buf[i];
-        for (int j = 0; j < 8; j++)
-            crc = (crc & 1) ? ((crc >> 1) ^ 0xEDB88320U) : (crc >> 1);
+    static uint32_t tbl[256];
+    static int init = 0;
+    if (!init) {
+        for (uint32_t i = 0; i < 256; i++) {
+            uint32_t c = i;
+            for (int j = 0; j < 8; j++)
+                c = (c & 1) ? ((c >> 1) ^ 0xEDB88320U) : (c >> 1);
+            tbl[i] = c;
+        }
+        init = 1;
     }
+    for (size_t i = 0; i < len; i++)
+        crc = tbl[(crc ^ buf[i]) & 0xFFU] ^ (crc >> 8);
     return crc;
 }
 
@@ -106,9 +114,7 @@ static int cmd_write_mtd(const char *mtd_path, const char *file_path) {
         if (lseek(mfd, (off_t)off, SEEK_SET) < 0) { perror("lseek rb"); free(rbuf); free(buf); close(mfd); return 1; }
         size_t done = 0;
         while (done < blk_take) {
-            size_t chunk = blk_take - done;
-            if (chunk > psz) chunk = psz;
-            ssize_t r = read(mfd, rbuf + done, chunk);
+            ssize_t r = read(mfd, rbuf + done, blk_take - done);
             if (r <= 0) { perror("readback"); free(rbuf); free(buf); close(mfd); return 1; }
             done += (size_t)r;
         }
