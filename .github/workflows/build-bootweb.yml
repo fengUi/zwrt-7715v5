@@ -34,11 +34,12 @@ jobs:
       - name: Build dist artifacts
         working-directory: bootweb-src
         run: |
-          sed -i 's/-Werror//g; s/-T bootweb.ld/-Wl,--defsym=memcpy=bw_memcpy -T bootweb.ld/g' bootweb/Makefile windows-flasher/Makefile
+          sed -i 's/-Werror//g; s/-T bootweb.ld/-Wl,--defsym=memcpy=bw_memcpy -Wl,--build-id=none -T bootweb.ld/g' bootweb/Makefile
           mkdir -p dist
-          make -C bootweb bootweb-133.uImage 2>&1 | tee dist/build_uimage.log || true
-          make -C bootweb ctl/zx_bootweb_ctl 2>&1 | tee dist/build_ctl.log || true
-          cp -v bootweb/bootweb-133.uImage bootweb/ctl/zx_bootweb_ctl dist/ || true
+          make -C bootweb bootweb-133.uImage 2>&1 | tee dist/build_uimage.log
+          make -C bootweb ctl/zx_bootweb_ctl 2>&1 | tee dist/build_ctl.log
+          od -tx4 -N 16 bootweb/bootweb-133.bin
+          cp -v bootweb/bootweb-133.uImage bootweb/ctl/zx_bootweb_ctl dist/
           ls -lh dist/
           test -f dist/bootweb-133.uImage
 
