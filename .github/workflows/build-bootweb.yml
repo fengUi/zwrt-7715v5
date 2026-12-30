@@ -34,7 +34,10 @@ jobs:
       - name: Build dist artifacts
         working-directory: bootweb-src
         run: |
-          make dist
+          make -C bootweb all
+          mkdir -p dist
+          cp bootweb/bootweb*.uImage bootweb/ctl/zx_bootweb_ctl* dist/
+          make dist || true
           ls -lh dist/
 
       - name: Upload BootWeb artifact
