@@ -1,0 +1,216 @@
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <mtd/mtd-user.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
+
+static uint32_t crc32_calc(const uint8_t *buf, size_t len) {
+    uint32_t crc = 0xFFFFFFFFU;
+    for (size_t i = 0; i < len; i++) {
+        crc ^= buf[i];
+        for (int j = 0; j < 8; j++)
+            crc = (crc & 1) ? ((crc >> 1) ^ 0xEDB88320U) : (crc >> 1);
+    }
+    return crc ^ 0xFFFFFFFFU;
+}
+
+static int is_bad(int fd, uint64_t off) {
+    loff_t o = (loff_t)off;
+    int r = ioctl(fd, MEMGETBADBLOCK, &o);
+    if (r < 0) return -1;
+    return r > 0 ? 1 : 0;
+}
+
+static int cmd_write_mtd(const char *mtd_path, const char *file_path) {
+    int ffd = open(file_path, O_RDONLY);
+    if (ffd < 0) { perror("open file"); return 1; }
+    off_t fsz = lseek(ffd, 0, SEEK_END);
+    if (fsz <= 0) { fprintf(stderr, "empty file\n"); close(ffd); return 1; }
+    lseek(ffd, 0, SEEK_SET);
+
+    int mfd = open(mtd_path, O_RDWR | O_SYNC);
+    if (mfd < 0) { perror("open mtd"); close(ffd); return 1; }
+
+    struct mtd_info_user mi;
+    if (ioctl(mfd, MEMGETINFO, &mi) < 0) { perror("MEMGETINFO"); close(mfd); close(ffd); return 1; }
+
+    size_t psz = mi.writesize ? mi.writesize : 2048;
+    size_t esz = mi.erasesize ? mi.erasesize : 131072;
+    size_t padded = ((size_t)fsz + psz - 1) & ~(psz - 1);
+
+    uint8_t *buf = malloc(padded);
+    if (!buf) { fprintf(stderr, "oom\n"); close(mfd); close(ffd); return 1; }
+    memset(buf, 0xFF, padded);
+    size_t got = 0;
+    while (got < (size_t)fsz) {
+        ssize_t n = read(ffd, buf + got, (size_t)fsz - got);
+        if (n <= 0) { perror("read file"); free(buf); close(mfd); close(ffd); return 1; }
+        got += (size_t)n;
+    }
+    close(ffd);
+
+    uint32_t expected_crc = crc32_calc(buf, padded);
+
+    /* Count good blocks needed */
+    size_t blocks_needed = (padded + esz - 1) / esz;
+    size_t good = 0;
+    for (uint64_t off = 0; off < mi.size && good < blocks_needed; off += esz) {
+        if (is_bad(mfd, off) == 0) good++;
+    }
+    if (good < blocks_needed) {
+        fprintf(stderr, "not enough good blocks (%zu < %zu)\n", good, blocks_needed);
+        free(buf); close(mfd); return 1;
+    }
+
+    /* Erase and write */
+    size_t written = 0;
+    for (uint64_t off = 0; off < mi.size && written < padded; off += esz) {
+        int b = is_bad(mfd, off);
+        if (b != 0) { printf("Skip bad block 0x%llx\n", (unsigned long long)off); continue; }
+        struct erase_info_user ei = { .start = (uint32_t)off, .length = (uint32_t)esz };
+        if (ioctl(mfd, MEMERASE, &ei) < 0) { perror("MEMERASE"); free(buf); close(mfd); return 1; }
+        size_t blk_take = padded - written;
+        if (blk_take > esz) blk_take = esz;
+        if (lseek(mfd, (off_t)off, SEEK_SET) < 0) { perror("lseek"); free(buf); close(mfd); return 1; }
+        size_t done = 0;
+        while (done < blk_take) {
+            ssize_t w = write(mfd, buf + written + done, blk_take - done);
+            if (w <= 0) { perror("write mtd"); free(buf); close(mfd); return 1; }
+            done += (size_t)w;
+        }
+        written += blk_take;
+    }
+
+    /* Read back and verify CRC32 */
+    uint8_t *rbuf = malloc(padded);
+    if (!rbuf) { free(buf); close(mfd); return 1; }
+    size_t rd = 0;
+    for (uint64_t off = 0; off < mi.size && rd < padded; off += esz) {
+        if (is_bad(mfd, off) != 0) continue;
+        size_t blk_take = padded - rd;
+        if (blk_take > esz) blk_take = esz;
+        lseek(mfd, (off_t)off, SEEK_SET);
+        size_t done = 0;
+        while (done < blk_take) {
+            ssize_t r = read(mfd, rbuf + rd + done, blk_take - done);
+            if (r <= 0) { perror("readback"); free(rbuf); free(buf); close(mfd); return 1; }
+            done += (size_t)r;
+        }
+        rd += blk_take;
+    }
+    uint32_t actual_crc = crc32_calc(rbuf, padded);
+    free(rbuf);
+    free(buf);
+    close(mfd);
+
+    if (actual_crc != expected_crc) {
+        fprintf(stderr, "CRC mismatch: expected %08x, got %08x\n", expected_crc, actual_crc);
+        return 1;
+    }
+    printf("[OK] Wrote %zu bytes to %s (CRC32=%08x verified)\n", padded, mtd_path, actual_crc);
+    return 0;
+}
+
+static int cmd_set_bootcmd(const char *mtd_path, uint64_t env_off, const char *bootcmd) {
+    const size_t env_sz = 0x20000; /* 128 KiB */
+    int mfd = open(mtd_path, O_RDWR | O_SYNC);
+    if (mfd < 0) { perror("open mtd"); return 1; }
+
+    struct mtd_info_user mi;
+    if (ioctl(mfd, MEMGETINFO, &mi) < 0) { perror("MEMGETINFO"); close(mfd); return 1; }
+    if (env_off + env_sz > mi.size) { fprintf(stderr, "env_off out of range\n"); close(mfd); return 1; }
+
+    /* Find first good block starting at env_off */
+    uint64_t target_off = env_off;
+    while (target_off + env_sz <= mi.size && is_bad(mfd, target_off) != 0)
+        target_off += mi.erasesize;
+    if (target_off + env_sz > mi.size) { fprintf(stderr, "no good env block\n"); close(mfd); return 1; }
+
+    uint8_t *env = malloc(env_sz);
+    if (!env) { close(mfd); return 1; }
+    lseek(mfd, (off_t)target_off, SEEK_SET);
+    size_t rd = 0;
+    while (rd < env_sz) {
+        ssize_t r = read(mfd, env + rd, env_sz - rd);
+        if (r <= 0) { perror("read env"); free(env); close(mfd); return 1; }
+        rd += (size_t)r;
+    }
+
+    uint32_t stored_crc = (uint32_t)env[0] | ((uint32_t)env[1] << 8) |
+                          ((uint32_t)env[2] << 16) | ((uint32_t)env[3] << 24);
+    uint32_t calc_crc = crc32_calc(env + 4, env_sz - 4);
+    if (stored_crc != calc_crc) {
+        fprintf(stderr, "existing env CRC mismatch (%08x != %08x), aborting\n", stored_crc, calc_crc);
+        free(env); close(mfd); return 1;
+    }
+
+    uint8_t *new_env = malloc(env_sz);
+    if (!new_env) { free(env); close(mfd); return 1; }
+    memset(new_env, 0, env_sz);
+
+    size_t pos = 4;
+    const char *p = (const char *)(env + 4);
+    const char *end = (const char *)(env + env_sz);
+    while (p < end && *p != '\0') {
+        size_t len = strnlen(p, (size_t)(end - p));
+        if (strncmp(p, "bootcmd=", 8) != 0 &&
+            strncmp(p, "initrd_high=", 12) != 0 &&
+            strncmp(p, ".flags=", 7) != 0) {
+            if (pos + len + 1 >= env_sz - 256) { fprintf(stderr, "env full\n"); free(new_env); free(env); close(mfd); return 1; }
+            memcpy(new_env + pos, p, len + 1);
+            pos += len + 1;
+        }
+        p += len + 1;
+    }
+    int n1 = snprintf((char *)(new_env + pos), env_sz - pos, "initrd_high=0x8f800000");
+    pos += (size_t)n1 + 1;
+    int n2 = snprintf((char *)(new_env + pos), env_sz - pos, "bootcmd=%s", bootcmd);
+    pos += (size_t)n2 + 1;
+    new_env[pos] = '\0';
+
+    uint32_t ncrc = crc32_calc(new_env + 4, env_sz - 4);
+    new_env[0] = (uint8_t)(ncrc & 0xFF);
+    new_env[1] = (uint8_t)((ncrc >> 8) & 0xFF);
+    new_env[2] = (uint8_t)((ncrc >> 16) & 0xFF);
+    new_env[3] = (uint8_t)((ncrc >> 24) & 0xFF);
+
+    struct erase_info_user ei = { .start = (uint32_t)target_off, .length = (uint32_t)env_sz };
+    if (ioctl(mfd, MEMERASE, &ei) < 0) { perror("MEMERASE env"); free(new_env); free(env); close(mfd); return 1; }
+    lseek(mfd, (off_t)target_off, SEEK_SET);
+    size_t wr = 0;
+    while (wr < env_sz) {
+        ssize_t w = write(mfd, new_env + wr, env_sz - wr);
+        if (w <= 0) { perror("write env"); free(new_env); free(env); close(mfd); return 1; }
+        wr += (size_t)w;
+    }
+
+    /* Verify readback */
+    lseek(mfd, (off_t)target_off, SEEK_SET);
+    rd = 0;
+    while (rd < env_sz) {
+        ssize_t r = read(mfd, env + rd, env_sz - rd);
+        if (r <= 0) break;
+        rd += (size_t)r;
+    }
+    uint32_t vcrc = crc32_calc(env + 4, env_sz - 4);
+    free(new_env);
+    free(env);
+    close(mfd);
+    if (vcrc != ncrc) { fprintf(stderr, "env verify failed\n"); return 1; }
+    printf("[OK] Updated bootcmd at %s+0x%llx (CRC32=%08x)\n", mtd_path, (unsigned long long)target_off, vcrc);
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc == 4 && strcmp(argv[1], "write-mtd") == 0)
+        return cmd_write_mtd(argv[2], argv[3]);
+    if (argc == 5 && strcmp(argv[1], "set-bootcmd") == 0)
+        return cmd_set_bootcmd(argv[2], strtoull(argv[3], NULL, 0), argv[4]);
+    fprintf(stderr, "Usage:\n  %s write-mtd <mtd_dev> <file>\n  %s set-bootcmd <mtd_dev> <env_offset> <bootcmd>\n", argv[0], argv[0]);
+    return 2;
+}

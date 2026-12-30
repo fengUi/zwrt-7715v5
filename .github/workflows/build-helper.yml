@@ -1,0 +1,35 @@
+name: Build G7715V5 Flash Helper
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'tools/**'
+      - '.github/workflows/build-helper.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-helper:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install aarch64-linux-gnu-gcc
+        run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu
+      - name: Compile static helper
+        run: |
+          mkdir -p dist
+          aarch64-linux-gnu-gcc -Os -s -static -Wall -Wextra -Werror tools/g7715v5_flash_helper.c -o dist/g7715v5_flash_helper
+          ls -lh dist/g7715v5_flash_helper
+      - name: Publish helper release
+        uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: helper-latest
+          name: G7715V5 Static Flash Helper
+          prerelease: true
+          files: dist/g7715v5_flash_helper
