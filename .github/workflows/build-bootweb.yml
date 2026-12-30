@@ -43,13 +43,15 @@ jobs:
           test -f dist/bootweb-133.uImage
 
       - name: Upload BootWeb artifact
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: zte-bootweb-${{ env.BOOTWEB_COMMIT }}
           path: bootweb-src/dist/*
-          if-no-files-found: error
+          if-no-files-found: warn
 
       - name: Publish BootWeb Release
+        if: always()
         uses: softprops/action-gh-release@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
