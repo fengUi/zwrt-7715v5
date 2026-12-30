@@ -310,6 +310,60 @@ static int cmd_dump_tcp(const char *mtd_path, const char *ip, int port) {
     return 0;
 }
 
+struct zxbw_state {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t mode;
+    uint8_t  mac[6];
+    uint8_t  mac_valid;
+    uint8_t  reserved0;
+    char     sn[32];
+    uint32_t crc32;
+};
+
+static int cmd_set_bootweb(const char *mtd_path) {
+    int mfd = open(mtd_path, O_RDONLY);
+    if (mfd < 0) { perror("open mtd ro"); return 1; }
+    struct mtd_info_user mi;
+    if (ioctl(mfd, MEMGETINFO, &mi) < 0) { perror("MEMGETINFO"); close(mfd); return 1; }
+    size_t psz = mi.writesize ? mi.writesize : 2048;
+    size_t esz = mi.erasesize ? mi.erasesize : 131072;
+    uint64_t half = mi.size / 2;
+    uint64_t off = mi.size - esz;
+    int found = 0;
+    while (off >= half) {
+        if (is_bad(mfd, off) == 0) { found = 1; break; }
+        if (off < esz) break;
+        off -= esz;
+    }
+    close(mfd);
+    if (!found) { fprintf(stderr, "no good state block\n"); return 1; }
+
+    uint8_t *pg = malloc(psz);
+    if (!pg) return 1;
+    memset(pg, 0xFF, psz);
+    struct zxbw_state st;
+    memset(&st, 0, sizeof(st));
+    st.magic = 0x5742585AU;
+    st.version = 1U;
+    st.mode = 2U; /* ZXBW_MODE_BOOTWEB */
+    st.reserved0 = 0x80U; /* ZXBW_BOARD_G7715V5 */
+    st.crc32 = crc32_calc((const uint8_t *)&st, sizeof(st) - 4);
+    memcpy(pg, &st, sizeof(st));
+
+    mfd = open(mtd_path, O_WRONLY);
+    if (mfd < 0) { perror("open mtd wo"); free(pg); return 1; }
+    struct erase_info_user ei = { .start = (uint32_t)off, .length = (uint32_t)esz };
+    if (ioctl(mfd, MEMERASE, &ei) < 0) { perror("MEMERASE state"); free(pg); close(mfd); return 1; }
+    if (lseek(mfd, (off_t)off, SEEK_SET) < 0 || write(mfd, pg, psz) != (ssize_t)psz) {
+        perror("write state"); free(pg); close(mfd); return 1;
+    }
+    free(pg);
+    close(mfd);
+    printf("[OK] Set one-shot BootWeb flag at %s+0x%llx (CRC32=%08x)\n", mtd_path, (unsigned long long)off, st.crc32);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc == 4 && strcmp(argv[1], "write-mtd") == 0)
         return cmd_write_mtd(argv[2], argv[3]);
@@ -319,6 +373,8 @@ int main(int argc, char **argv) {
         return cmd_set_bootcmd(argv[2], strtoull(argv[3], NULL, 0), argv[4]);
     if (argc == 5 && strcmp(argv[1], "dump-tcp") == 0)
         return cmd_dump_tcp(argv[2], argv[3], atoi(argv[4]));
-    fprintf(stderr, "Usage:\n  %s write-mtd <mtd_dev> <file>\n  %s erase-first <mtd_dev> [offset]\n  %s set-bootcmd <mtd_dev> <env_offset> <bootcmd>\n  %s dump-tcp <mtd_dev> <ip> <port>\n", argv[0], argv[0], argv[0], argv[0]);
+    if (argc == 3 && strcmp(argv[1], "set-bootweb") == 0)
+        return cmd_set_bootweb(argv[2]);
+    fprintf(stderr, "Usage:\n  %s write-mtd <mtd_dev> <file>\n  %s erase-first <mtd_dev> [offset]\n  %s set-bootcmd <mtd_dev> <env_offset> <bootcmd>\n  %s dump-tcp <mtd_dev> <ip> <port>\n  %s set-bootweb <mtd_dev>\n", argv[0], argv[0], argv[0], argv[0], argv[0]);
     return 2;
 }
