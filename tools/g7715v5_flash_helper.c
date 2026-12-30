@@ -245,12 +245,12 @@ static int cmd_set_bootcmd(const char *mtd_path, uint64_t env_off, const char *b
     return 0;
 }
 
-static int cmd_erase_first(const char *mtd_path) {
+static int cmd_erase_first(const char *mtd_path, uint64_t start_off) {
     int mfd = open(mtd_path, O_RDONLY);
     if (mfd < 0) { perror("open mtd ro"); return 1; }
     struct mtd_info_user mi;
     if (ioctl(mfd, MEMGETINFO, &mi) < 0) { perror("MEMGETINFO"); close(mfd); return 1; }
-    uint64_t off = 0;
+    uint64_t off = start_off;
     while (off < mi.size && is_bad(mfd, off) != 0)
         off += mi.erasesize;
     close(mfd);
@@ -267,10 +267,10 @@ static int cmd_erase_first(const char *mtd_path) {
 int main(int argc, char **argv) {
     if (argc == 4 && strcmp(argv[1], "write-mtd") == 0)
         return cmd_write_mtd(argv[2], argv[3]);
-    if (argc == 3 && strcmp(argv[1], "erase-first") == 0)
-        return cmd_erase_first(argv[2]);
+    if ((argc == 3 || argc == 4) && strcmp(argv[1], "erase-first") == 0)
+        return cmd_erase_first(argv[2], argc == 4 ? strtoull(argv[3], NULL, 0) : 0);
     if (argc == 5 && strcmp(argv[1], "set-bootcmd") == 0)
         return cmd_set_bootcmd(argv[2], strtoull(argv[3], NULL, 0), argv[4]);
-    fprintf(stderr, "Usage:\n  %s write-mtd <mtd_dev> <file>\n  %s erase-first <mtd_dev>\n  %s set-bootcmd <mtd_dev> <env_offset> <bootcmd>\n", argv[0], argv[0], argv[0]);
+    fprintf(stderr, "Usage:\n  %s write-mtd <mtd_dev> <file>\n  %s erase-first <mtd_dev> [offset]\n  %s set-bootcmd <mtd_dev> <env_offset> <bootcmd>\n", argv[0], argv[0], argv[0]);
     return 2;
 }
