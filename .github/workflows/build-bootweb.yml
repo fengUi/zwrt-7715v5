@@ -1,0 +1,55 @@
+name: Build ZTE-BootWeb
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/build-bootweb.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  TZ: Asia/Shanghai
+
+jobs:
+  build-bootweb:
+    name: Build czghzh/BootWeb (bootweb-133)
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential python3 gcc-aarch64-linux-gnu gcc-mingw-w64-x86-64 zip
+
+      - name: Clone czghzh/BootWeb
+        run: |
+          git clone --depth 1 https://github.com/czghzh/BootWeb.git bootweb-src
+          cd bootweb-src
+          echo "BOOTWEB_COMMIT=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
+
+      - name: Build dist artifacts
+        working-directory: bootweb-src
+        run: |
+          make dist
+          ls -lh dist/
+
+      - name: Upload BootWeb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: zte-bootweb-${{ env.BOOTWEB_COMMIT }}
+          path: bootweb-src/dist/*
+          if-no-files-found: error
+
+      - name: Publish BootWeb Release
+        uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: bootweb-latest
+          name: czghzh/BootWeb (${{ env.BOOTWEB_COMMIT }})
+          prerelease: true
+          files: bootweb-src/dist/*
