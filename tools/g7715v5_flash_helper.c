@@ -150,8 +150,8 @@ static int cmd_write_mtd(const char *mtd_path, const char *file_path) {
 
 static int cmd_set_bootcmd(const char *mtd_path, uint64_t env_off, const char *bootcmd) {
     const size_t env_sz = 0x20000; /* 128 KiB */
-    int mfd = open(mtd_path, O_RDWR | O_SYNC);
-    if (mfd < 0) { perror("open mtd"); return 1; }
+    int mfd = open(mtd_path, O_RDONLY);
+    if (mfd < 0) { perror("open mtd ro"); return 1; }
 
     struct mtd_info_user mi;
     if (ioctl(mfd, MEMGETINFO, &mi) < 0) { perror("MEMGETINFO"); close(mfd); return 1; }
@@ -211,6 +211,10 @@ static int cmd_set_bootcmd(const char *mtd_path, uint64_t env_off, const char *b
     new_env[2] = (uint8_t)((ncrc >> 16) & 0xFF);
     new_env[3] = (uint8_t)((ncrc >> 24) & 0xFF);
 
+    close(mfd);
+
+    mfd = open(mtd_path, O_WRONLY);
+    if (mfd < 0) { perror("open mtd wo"); free(new_env); free(env); return 1; }
     struct erase_info_user ei = { .start = (uint32_t)target_off, .length = (uint32_t)env_sz };
     if (ioctl(mfd, MEMERASE, &ei) < 0) { perror("MEMERASE env"); free(new_env); free(env); close(mfd); return 1; }
     lseek(mfd, (off_t)target_off, SEEK_SET);
@@ -220,8 +224,11 @@ static int cmd_set_bootcmd(const char *mtd_path, uint64_t env_off, const char *b
         if (w <= 0) { perror("write env"); free(new_env); free(env); close(mfd); return 1; }
         wr += (size_t)w;
     }
+    close(mfd);
 
     /* Verify readback */
+    mfd = open(mtd_path, O_RDONLY);
+    if (mfd < 0) { perror("open mtd rb"); free(new_env); free(env); return 1; }
     lseek(mfd, (off_t)target_off, SEEK_SET);
     rd = 0;
     while (rd < env_sz) {
