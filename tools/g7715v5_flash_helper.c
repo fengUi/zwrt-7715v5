@@ -1,4 +1,5 @@
 #define _GNU_SOURCE
+#include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <mtd/mtd-user.h>
@@ -7,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 static uint32_t crc32_update(uint32_t crc, const uint8_t *buf, size_t len) {
@@ -264,6 +266,50 @@ static int cmd_erase_first(const char *mtd_path, uint64_t start_off) {
     return 0;
 }
 
+static int cmd_dump_tcp(const char *mtd_path, const char *ip, int port) {
+    int mfd = open(mtd_path, O_RDONLY);
+    if (mfd < 0) { perror("open mtd ro"); return 1; }
+    struct mtd_info_user mi;
+    if (ioctl(mfd, MEMGETINFO, &mi) < 0) { perror("MEMGETINFO"); close(mfd); return 1; }
+
+    int s = socket(AF_INET, SOCK_STREAM, 0);
+    if (s < 0) { perror("socket"); close(mfd); return 1; }
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons((uint16_t)port);
+    if (inet_pton(AF_INET, ip, &sa.sin_addr) != 1) { perror("inet_pton"); close(s); close(mfd); return 1; }
+    if (connect(s, (struct sockaddr *)&sa, sizeof(sa)) < 0) { perror("connect"); close(s); close(mfd); return 1; }
+
+    size_t bsz = mi.erasesize ? mi.erasesize : 131072;
+    uint8_t *buf = malloc(bsz);
+    if (!buf) { close(s); close(mfd); return 1; }
+
+    uint64_t total = 0;
+    while (total < mi.size) {
+        size_t want = (mi.size - total) < bsz ? (size_t)(mi.size - total) : bsz;
+        ssize_t r = read(mfd, buf, want);
+        if (r <= 0) {
+            /* Fill unreadable/EIO block with 0xFF and advance */
+            memset(buf, 0xFF, want);
+            r = (ssize_t)want;
+            lseek(mfd, (off_t)(total + want), SEEK_SET);
+        }
+        size_t sent = 0;
+        while (sent < (size_t)r) {
+            ssize_t w = send(s, buf + sent, (size_t)r - sent, 0);
+            if (w <= 0) { perror("send"); free(buf); close(s); close(mfd); return 1; }
+            sent += (size_t)w;
+        }
+        total += (uint64_t)r;
+    }
+    free(buf);
+    close(s);
+    close(mfd);
+    printf("[OK] Dumped %llu bytes from %s\n", (unsigned long long)total, mtd_path);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc == 4 && strcmp(argv[1], "write-mtd") == 0)
         return cmd_write_mtd(argv[2], argv[3]);
@@ -271,6 +317,8 @@ int main(int argc, char **argv) {
         return cmd_erase_first(argv[2], argc == 4 ? strtoull(argv[3], NULL, 0) : 0);
     if (argc == 5 && strcmp(argv[1], "set-bootcmd") == 0)
         return cmd_set_bootcmd(argv[2], strtoull(argv[3], NULL, 0), argv[4]);
-    fprintf(stderr, "Usage:\n  %s write-mtd <mtd_dev> <file>\n  %s erase-first <mtd_dev> [offset]\n  %s set-bootcmd <mtd_dev> <env_offset> <bootcmd>\n", argv[0], argv[0], argv[0]);
+    if (argc == 5 && strcmp(argv[1], "dump-tcp") == 0)
+        return cmd_dump_tcp(argv[2], argv[3], atoi(argv[4]));
+    fprintf(stderr, "Usage:\n  %s write-mtd <mtd_dev> <file>\n  %s erase-first <mtd_dev> [offset]\n  %s set-bootcmd <mtd_dev> <env_offset> <bootcmd>\n  %s dump-tcp <mtd_dev> <ip> <port>\n", argv[0], argv[0], argv[0], argv[0]);
     return 2;
 }
