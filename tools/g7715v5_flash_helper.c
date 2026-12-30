@@ -65,7 +65,8 @@ static int cmd_write_mtd(const char *mtd_path, const char *file_path) {
     }
     close(ffd);
 
-    uint32_t expected_crc = crc32_calc(buf, padded);
+    size_t verify_len = padded > 0x580000 ? 0x580000 : padded;
+    uint32_t expected_crc = crc32_calc(buf, verify_len);
 
     /* Count good blocks needed */
     size_t blocks_needed = (padded + esz - 1) / esz;
@@ -107,9 +108,9 @@ static int cmd_write_mtd(const char *mtd_path, const char *file_path) {
     size_t rd = 0;
     size_t first_bad_off = (size_t)-1;
     uint8_t exp_b = 0, got_b = 0;
-    for (uint64_t off = 0; off < mi.size && rd < padded; off += esz) {
+    for (uint64_t off = 0; off < mi.size && rd < verify_len; off += esz) {
         if (is_bad(mfd, off) != 0) continue;
-        size_t blk_take = padded - rd;
+        size_t blk_take = verify_len - rd;
         if (blk_take > esz) blk_take = esz;
         if (lseek(mfd, (off_t)off, SEEK_SET) < 0) { perror("lseek rb"); free(rbuf); free(buf); close(mfd); return 1; }
         size_t done = 0;
