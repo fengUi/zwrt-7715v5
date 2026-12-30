@@ -9,14 +9,17 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 
-static uint32_t crc32_calc(const uint8_t *buf, size_t len) {
-    uint32_t crc = 0xFFFFFFFFU;
+static uint32_t crc32_update(uint32_t crc, const uint8_t *buf, size_t len) {
     for (size_t i = 0; i < len; i++) {
         crc ^= buf[i];
         for (int j = 0; j < 8; j++)
             crc = (crc & 1) ? ((crc >> 1) ^ 0xEDB88320U) : (crc >> 1);
     }
-    return crc ^ 0xFFFFFFFFU;
+    return crc;
+}
+
+static uint32_t crc32_calc(const uint8_t *buf, size_t len) {
+    return crc32_update(0xFFFFFFFFU, buf, len) ^ 0xFFFFFFFFU;
 }
 
 static int is_bad(int fd, uint64_t off) {
@@ -79,9 +82,7 @@ static int cmd_write_mtd(const char *mtd_path, const char *file_path) {
         if (lseek(mfd, (off_t)off, SEEK_SET) < 0) { perror("lseek"); free(buf); close(mfd); return 1; }
         size_t done = 0;
         while (done < blk_take) {
-            size_t chunk = blk_take - done;
-            if (chunk > psz) chunk = psz;
-            ssize_t w = write(mfd, buf + written + done, chunk);
+            ssize_t w = write(mfd, buf + written + done, blk_take - done);
             if (w <= 0) { perror("write mtd"); free(buf); close(mfd); return 1; }
             done += (size_t)w;
         }
@@ -89,12 +90,15 @@ static int cmd_write_mtd(const char *mtd_path, const char *file_path) {
     }
     close(mfd);
 
-    /* Reopen read-only and verify CRC32 */
+    /* Reopen read-only and verify CRC32 using a single block buffer */
     mfd = open(mtd_path, O_RDONLY | O_SYNC);
     if (mfd < 0) { perror("reopen mtd"); free(buf); return 1; }
-    uint8_t *rbuf = malloc(padded);
+    uint8_t *rbuf = malloc(esz);
     if (!rbuf) { free(buf); close(mfd); return 1; }
+    uint32_t crc_acc = 0xFFFFFFFFU;
     size_t rd = 0;
+    size_t first_bad_off = (size_t)-1;
+    uint8_t exp_b = 0, got_b = 0;
     for (uint64_t off = 0; off < mi.size && rd < padded; off += esz) {
         if (is_bad(mfd, off) != 0) continue;
         size_t blk_take = padded - rd;
@@ -104,20 +108,26 @@ static int cmd_write_mtd(const char *mtd_path, const char *file_path) {
         while (done < blk_take) {
             size_t chunk = blk_take - done;
             if (chunk > psz) chunk = psz;
-            ssize_t r = read(mfd, rbuf + rd + done, chunk);
+            ssize_t r = read(mfd, rbuf + done, chunk);
             if (r <= 0) { perror("readback"); free(rbuf); free(buf); close(mfd); return 1; }
             done += (size_t)r;
         }
-        rd += blk_take;
-    }
-    uint32_t actual_crc = crc32_calc(rbuf, padded);
-    if (actual_crc != expected_crc) {
-        for (size_t i = 0; i < padded; i++) {
-            if (buf[i] != rbuf[i]) {
-                fprintf(stderr, "First mismatch at offset 0x%zx: expected %02x, got %02x\n", i, buf[i], rbuf[i]);
-                break;
+        crc_acc = crc32_update(crc_acc, rbuf, blk_take);
+        if (first_bad_off == (size_t)-1) {
+            for (size_t i = 0; i < blk_take; i++) {
+                if (buf[rd + i] != rbuf[i]) {
+                    first_bad_off = rd + i;
+                    exp_b = buf[rd + i];
+                    got_b = rbuf[i];
+                    break;
+                }
             }
         }
+        rd += blk_take;
+    }
+    uint32_t actual_crc = crc_acc ^ 0xFFFFFFFFU;
+    if (actual_crc != expected_crc && first_bad_off != (size_t)-1) {
+        fprintf(stderr, "First mismatch at offset 0x%zx: expected %02x, got %02x\n", first_bad_off, exp_b, got_b);
     }
     free(rbuf);
     free(buf);
