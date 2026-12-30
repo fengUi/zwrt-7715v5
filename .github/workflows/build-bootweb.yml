@@ -34,7 +34,7 @@ jobs:
       - name: Build dist artifacts
         working-directory: bootweb-src
         run: |
-          sed -i 's/-Werror//g' bootweb/Makefile windows-flasher/Makefile
+          sed -i 's/-Werror//g; s/-fno-builtin/-fno-builtin -fno-tree-loop-distribute-patterns/g' bootweb/Makefile windows-flasher/Makefile
           mkdir -p dist
           make -C bootweb bootweb-133.uImage 2>&1 | tee dist/build_uimage.log || true
           make -C bootweb ctl/zx_bootweb_ctl 2>&1 | tee dist/build_ctl.log || true
