@@ -31,6 +31,98 @@ jobs:
           cd bootweb-src
           echo "BOOTWEB_COMMIT=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
 
+      - name: Patch BootWeb for ZWRT raw kernel1 FIT
+        working-directory: bootweb-src
+        run: |
+          python3 - <<'EOF'
+          with open("bootweb/ubi_flash.c", "r", encoding="utf-8") as f:
+              src = f.read()
+
+          raw_helper = """
+          static int raw_k1_check_fit(uint32_t *total_out)
+          {
+          	static uint8_t pg[NAND_PAGE_SIZE];
+          	uint32_t start_blk = 0x1700000U / NAND_BLOCK_SIZE;
+          	uint32_t end_blk = start_blk + (0x1000000U / NAND_BLOCK_SIZE);
+          	uint32_t blk;
+          	for (blk = start_blk; blk < end_blk; blk++) {
+          		if (nand_block_is_bad(blk))
+          			continue;
+          		if (nand_read_page(blk, 0, pg) != 0)
+          			return -1;
+          		if (be32_r(pg) != FDT_MAGIC)
+          			return -1;
+          		uint32_t sz = be32_r(pg + 4);
+          		if (sz < 64 || sz > 0x1000000U)
+          			return -1;
+          		if (total_out)
+          			*total_out = sz;
+          		return 0;
+          	}
+          	return -1;
+          }
+
+          static int raw_k1_load_fit(uint8_t *dst, uint32_t *out_size)
+          {
+          	uint32_t start_blk = 0x1700000U / NAND_BLOCK_SIZE;
+          	uint32_t end_blk = start_blk + (0x1000000U / NAND_BLOCK_SIZE);
+          	uint32_t total_sz = 0, copied = 0, blk;
+          	int got_hdr = 0;
+
+          	for (blk = start_blk; blk < end_blk; blk++) {
+          		uint32_t p;
+          		if (nand_block_is_bad(blk))
+          			continue;
+          		for (p = 0; p < NAND_PAGES_PER_BLK; p++) {
+          			if (nand_read_page(blk, p, dst + copied) != 0)
+          				return -1;
+          			if (!got_hdr) {
+          				if (be32_r(dst) != FDT_MAGIC)
+          					return -1;
+          				total_sz = be32_r(dst + 4);
+          				if (total_sz < 64 || total_sz > 0x1000000U)
+          					return -1;
+          				got_hdr = 1;
+          			}
+          			copied += NAND_PAGE_SIZE;
+          			if (copied >= total_sz) {
+          				dcache_clean_range(dst, (total_sz + 4095U) & ~4095U);
+          				if (out_size)
+          					*out_size = total_sz;
+          				bprintf("[BootWeb] Loaded ZWRT raw kernel1 FIT (%u bytes)\\n", total_sz);
+          				return 0;
+          			}
+          		}
+          	}
+          	return -1;
+          }
+          """
+
+          target1 = "static int verify_kernel_fit_header(uint32_t *kernel_bytes_out)"
+          assert target1 in src, "target1 not found"
+          src = src.replace(target1, raw_helper + "\n" + target1, 1)
+
+          old_verify = "\tif (scan_ubi_kernel_fast(&k_vol, &k_lebs) != 0)\n\t\treturn -1;"
+          new_verify = "\tif (scan_ubi_kernel_fast(&k_vol, &k_lebs) != 0)\n\t\treturn raw_k1_check_fit(kernel_bytes_out);"
+          assert old_verify in src, "old_verify not found"
+          src = src.replace(old_verify, new_verify, 1)
+
+          old_load = "\tif (scan_ubi_kernel_fast(&k_vol, &k_lebs) != 0) {\n\t\tbprintf(\"[BootWeb] No valid UBI kernel found\\n\");\n\t\treturn -1;\n\t}"
+          new_load = "\tif (scan_ubi_kernel_fast(&k_vol, &k_lebs) != 0) {\n\t\tif (raw_k1_load_fit(dst, out_size) == 0)\n\t\t\treturn 0;\n\t\tbprintf(\"[BootWeb] No valid UBI or raw kernel1 found\\n\");\n\t\treturn -1;\n\t}"
+          assert old_load in src, "old_load not found"
+          src = src.replace(old_load, new_load, 1)
+
+          # Also allow fw_ok even when ubi_ready==0 (raw ZWRT layout)
+          old_fok = "\t\tif (ready && verify_kernel_fit_header(&kbytes) == 0)\n\t\t\tf_ok = 1;"
+          new_fok = "\t\tif (verify_kernel_fit_header(&kbytes) == 0)\n\t\t\tf_ok = 1;"
+          assert old_fok in src, "old_fok not found"
+          src = src.replace(old_fok, new_fok, 1)
+
+          with open("bootweb/ubi_flash.c", "w", encoding="utf-8") as f:
+              f.write(src)
+          print("Patched bootweb/ubi_flash.c successfully")
+          EOF
+
       - name: Build dist artifacts
         working-directory: bootweb-src
         run: |
