@@ -34,10 +34,9 @@ jobs:
       - name: Build dist artifacts
         working-directory: bootweb-src
         run: |
-          make -C bootweb all
+          make -C bootweb bootweb-133.uImage ctl/zx_bootweb_ctl CFLAGS="-Os -ffreestanding -fno-builtin -fno-stack-protector -fno-pic -fno-pie -mstrict-align -mgeneral-regs-only -ffixed-x18 -Wall"
           mkdir -p dist
-          cp bootweb/bootweb*.uImage bootweb/ctl/zx_bootweb_ctl* dist/
-          make dist || true
+          cp bootweb/bootweb-133.uImage bootweb/ctl/zx_bootweb_ctl dist/
           ls -lh dist/
 
       - name: Upload BootWeb artifact
