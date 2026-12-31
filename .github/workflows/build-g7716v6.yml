@@ -12,10 +12,9 @@ on:
       upstream_ref:
         description: "上游 fxfall/ZWRT 分支"
         required: true
-        default: next
+        default: master
         type: choice
         options:
-          - next
           - master
       upload_release:
         description: "是否发布到 GitHub Release"
@@ -36,7 +35,7 @@ concurrency:
 env:
   TZ: Asia/Shanghai
   REPO_URL: https://github.com/fxfall/ZWRT.git
-  UPSTREAM_REF: ${{ inputs.upstream_ref || 'next' }}
+  UPSTREAM_REF: ${{ inputs.upstream_ref || 'master' }}
   UPLOAD_RELEASE: ${{ inputs.upload_release || 'true' }}
   WORKDIR: /workdir/zwrt
 
